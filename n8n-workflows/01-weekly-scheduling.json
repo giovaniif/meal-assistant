@@ -1,0 +1,179 @@
+{
+  "id": "a0b1c2d3-e4f5-6789-abcd-ef0123456789",
+  "name": "Meal Assistant – Weekly Scheduling",
+  "nodes": [
+    {
+      "id": "cron-trigger",
+      "name": "Every Sunday 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [0, 0],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 9 * * 0" }]
+        }
+      }
+    },
+    {
+      "id": "compute-week-start",
+      "name": "Compute Week Start",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, 0],
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst day = now.getDay();\nconst diffToMonday = day === 0 ? 1 : (8 - day);\nconst monday = new Date(now);\nmonday.setDate(now.getDate() + diffToMonday);\nconst weekStart = monday.toISOString().split('T')[0];\nreturn [{ json: { weekStart } }];"
+      }
+    },
+    {
+      "id": "check-existing-menu",
+      "name": "Check Existing Menu",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [400, 0],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, status FROM weekly_menus WHERE week_start = '{{ $json.weekStart }}' LIMIT 1;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "d3e4f5a6-b7c8-90d1-defa-123456789012",
+          "name": "Meal Assistant DB"
+        }
+      }
+    },
+    {
+      "id": "menu-exists-check",
+      "name": "Menu Already Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [600, 0],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.id }}",
+              "operator": { "type": "number", "operation": "exists" }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ask-overwrite",
+      "name": "Ask to Overwrite",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [800, -120],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"chat_id\": {{ $env.TELEGRAM_CHAT_ID }},\n  \"text\": \"⚠️ A menu for the week of {{ $('Compute Week Start').item.json.weekStart }} already exists with status *{{ $json.status }}*. Reply *OVERWRITE* to replace it or ignore to keep the existing menu.\",\n  \"parse_mode\": \"Markdown\"\n}"
+      }
+    },
+    {
+      "id": "call-gemini",
+      "name": "Generate Menu (Gemini)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [800, 120],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.GEMINI_MODEL }}:generateContent?key={{ $env.GEMINI_API_KEY }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"contents\": [{\n    \"parts\": [{\n      \"text\": \"Act as a nutritionist assistant and restaurant chef with expertise in varied international cuisines.\\n\\nGenerate a weekly meal plan for the week starting {{ $('Compute Week Start').item.json.weekStart }} (Monday to Sunday).\\n\\nCore Rules:\\n- Zero Waste: Minimize food waste by reusing a shared base of ingredients across meals.\\n- Smart Shopping: Plan so perishables require market trips at most every 2 days.\\n- Home Office Friendly: Meals must be quick and easy to prepare.\\n- Dietary Restrictions: NO beans or chickpeas. Basic salads only.\\n- Output: Return ONLY a valid JSON object (no markdown) with this structure:\\n{\\n  \\\"week_start\\\": \\\"YYYY-MM-DD\\\",\\n  \\\"days\\\": {\\n    \\\"monday\\\": {\\n      \\\"breakfast\\\": { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"prep_time_min\\\": 0 },\\n      \\\"lunch\\\":    { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"prep_time_min\\\": 0 },\\n      \\\"snack\\\":    { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"prep_time_min\\\": 0 },\\n      \\\"dinner\\\":   { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"prep_time_min\\\": 0 }\\n    },\\n    \\\"tuesday\\\": {}, \\\"wednesday\\\": {}, \\\"thursday\\\": {},\\n    \\\"friday\\\": {},  \\\"saturday\\\": {},  \\\"sunday\\\": {}\\n  }\\n}\"\n    }]\n  }],\n  \"generationConfig\": { \"temperature\": 0.9, \"responseMimeType\": \"application/json\" }\n}"
+      }
+    },
+    {
+      "id": "parse-gemini-response",
+      "name": "Parse Gemini Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1000, 120],
+      "parameters": {
+        "jsCode": "const raw = $input.item.json.candidates[0].content.parts[0].text;\nconst menu = JSON.parse(raw);\nconst days = ['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];\nconst types = ['breakfast','lunch','snack','dinner'];\nconst meals = [];\nfor (const day of days) {\n  for (const type of types) {\n    const m = menu.days[day]?.[type];\n    if (m) meals.push({ day_of_week: day, meal_type: type, ...m });\n  }\n}\nreturn [{ json: { menu, meals, weekStart: menu.week_start } }];"
+      }
+    },
+    {
+      "id": "save-menu-to-db",
+      "name": "Save Menu to DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1200, 120],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO weekly_menus (week_start, status, raw_json)\nVALUES ('{{ $json.weekStart }}', 'pending', '{{ JSON.stringify($json.menu) }}'::jsonb)\nRETURNING id;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "d3e4f5a6-b7c8-90d1-defa-123456789012",
+          "name": "Meal Assistant DB"
+        }
+      }
+    },
+    {
+      "id": "save-meals-to-db",
+      "name": "Save Individual Meals",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1400, 120],
+      "parameters": {
+        "operation": "insert",
+        "table": "meals",
+        "columns": "weekly_menu_id, day_of_week, meal_type, name, description, ingredients, prep_time_min",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "d3e4f5a6-b7c8-90d1-defa-123456789012",
+          "name": "Meal Assistant DB"
+        }
+      }
+    },
+    {
+      "id": "format-telegram-menu",
+      "name": "Format Telegram Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1600, 120],
+      "parameters": {
+        "jsCode": "const menu = $('Parse Gemini Response').item.json.menu;\nconst days = ['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];\nconst labels = { monday:'Segunda',tuesday:'Terça',wednesday:'Quarta',thursday:'Quinta',friday:'Sexta',saturday:'Sábado',sunday:'Domingo' };\nconst typeLabels = { breakfast:'☀️ Café',lunch:'🍽 Almoço',snack:'🍎 Lanche',dinner:'🌙 Jantar' };\n\nlet msg = `🍴 *Cardápio da Semana* (${menu.week_start})\\n`;\nfor (const day of days) {\n  msg += `\\n*${labels[day]}*\\n`;\n  for (const [type, label] of Object.entries(typeLabels)) {\n    const m = menu.days[day]?.[type];\n    if (m) msg += `  ${label}: ${m.name}\\n`;\n  }\n}\nmsg += '\\n✅ Responda *APROVADO* para confirmar ou *MUDAR \\[refeição\\]* para ajustar.';\nreturn [{ json: { message: msg } }];"
+      }
+    },
+    {
+      "id": "send-menu-telegram",
+      "name": "Send Menu via Telegram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1800, 120],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"chat_id\": {{ $env.TELEGRAM_CHAT_ID }},\n  \"text\": {{ JSON.stringify($json.message) }},\n  \"parse_mode\": \"Markdown\"\n}"
+      }
+    }
+  ],
+  "connections": {
+    "Every Sunday 09:00":  { "main": [[{ "node": "Compute Week Start",        "type": "main", "index": 0 }]] },
+    "Compute Week Start":  { "main": [[{ "node": "Check Existing Menu",        "type": "main", "index": 0 }]] },
+    "Check Existing Menu": { "main": [[{ "node": "Menu Already Exists?",       "type": "main", "index": 0 }]] },
+    "Menu Already Exists?": {
+      "main": [
+        [{ "node": "Ask to Overwrite",          "type": "main", "index": 0 }],
+        [{ "node": "Generate Menu (Gemini)",     "type": "main", "index": 0 }]
+      ]
+    },
+    "Generate Menu (Gemini)":  { "main": [[{ "node": "Parse Gemini Response",  "type": "main", "index": 0 }]] },
+    "Parse Gemini Response":   { "main": [[{ "node": "Save Menu to DB",         "type": "main", "index": 0 }]] },
+    "Save Menu to DB":         { "main": [[{ "node": "Save Individual Meals",   "type": "main", "index": 0 }]] },
+    "Save Individual Meals":   { "main": [[{ "node": "Format Telegram Message", "type": "main", "index": 0 }]] },
+    "Format Telegram Message": { "main": [[{ "node": "Send Menu via Telegram",  "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "saveManualExecutions": true },
+  "active": true
+}

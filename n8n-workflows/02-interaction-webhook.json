@@ -40,17 +40,27 @@
       }
     },
     {
+      "id": "build-gemini-payload",
+      "name": "Build Gemini Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 0],
+      "parameters": {
+        "jsCode": "const userMessage = $('Telegram Trigger').item.json.message.text;\nconst menuRow = $('Get Current Menu').item.json;\nconst menuStatus = menuRow?.status ?? 'none';\nconst menuContext = menuRow?.raw_json ? JSON.stringify(menuRow.raw_json) : 'Nenhum cardápio salvo ainda.';\nconst today = new Date().toLocaleDateString('pt-BR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });\n\n// Extract every ingredient from every meal for the grocery list section\nlet allIngredients = '';\nif (menuRow?.raw_json?.days) {\n  const lines = [];\n  const dayLabels = { monday:'Segunda', tuesday:'Terca', wednesday:'Quarta', thursday:'Quinta', friday:'Sexta' };\n  const mealLabels = { breakfast:'Cafe', lunch:'Almoco', snack:'Lanche', dinner:'Jantar' };\n  for (const [day, meals] of Object.entries(menuRow.raw_json.days)) {\n    for (const [type, meal] of Object.entries(meals)) {\n      if (meal?.ingredients?.length) {\n        for (const ing of meal.ingredients) {\n          lines.push(`${dayLabels[day] ?? day} / ${mealLabels[type] ?? type}: ${typeof ing === 'string' ? ing : JSON.stringify(ing)}`);\n        }\n      }\n    }\n  }\n  allIngredients = lines.join('\\n');\n}\n\nconst prompt = `You are a meal planning assistant for a Brazilian home-office worker. ALWAYS respond in Brazilian Portuguese (pt-BR). NEVER ask clarifying questions — pick the best action and execute it immediately.\n\nToday: ${today}\n\nCurrent saved menu (status: ${menuStatus}):\n${menuContext}\n\nUser message: \"${userMessage}\"\n\nClassify the message into EXACTLY ONE of these 4 actions:\n\n- \"create_menu\": User wants to generate a new weekly meal plan. Triggers: \"crie\", \"novo cardápio\", \"gerar cardápio\", \"quero um cardápio\", \"pode criar\", \"pode seguir\", \"sim\", \"ok\", or any affirmative response after a create suggestion. Message: confirm you are generating (\"Gerando seu cardápio semanal, aguarde um momento!\").\n\n- \"consult_menu\": User wants to see or ask about the current menu. Triggers: \"cardápio\", \"menu\", \"o que tem\", \"hoje\", \"amanhã\", day names, meal names. Message: format and display the full current menu from the context above. If no menu exists, say so and suggest creating one.\n\n- \"plan_meal\": User wants a suggestion or recipe for a single meal, independent of the weekly menu. Triggers: \"o que faço pra jantar\", \"sugere um almoço\", \"receita de\", \"como fazer\". Message: provide the meal name, ingredients with quantities, and step-by-step instructions.\n\n- \"confirm_menu\": User is approving the current weekly menu. Triggers: \"aprovado\", \"confirmar\", \"ok, aprovado\", \"pode confirmar\". Message: confirm approval briefly (e.g. \"Cardapio confirmado! Aqui esta sua lista de compras.\").\n\nReturn ONLY valid JSON (no markdown, no extra text):\n{\n  \"action\": \"create_menu\" | \"consult_menu\" | \"plan_meal\" | \"confirm_menu\",\n  \"message\": \"your response in Portuguese\"\n}`;\n\nconst payload = {\n  contents: [{ parts: [{ text: prompt }] }],\n  generationConfig: { temperature: 0.3, responseMimeType: 'application/json' }\n};\n\nreturn [{ json: { geminiPayload: payload } }];"
+      }
+    },
+    {
       "id": "call-gemini",
       "name": "Chat with Gemini",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [400, 0],
+      "position": [600, 0],
       "parameters": {
         "method": "POST",
         "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.GEMINI_MODEL }}:generateContent?key={{ $env.GEMINI_API_KEY }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"contents\": [{\n    \"parts\": [{\n      \"text\": \"You are a friendly and conversational meal planning assistant for a home-office worker in Brazil. Always respond in Brazilian Portuguese in a warm, natural tone. Be concise.\\n\\nToday: {{ new Date().toLocaleDateString('pt-BR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) }}\\n\\nCurrent saved menu (status: {{ $('Get Current Menu').item.json.status ?? 'none' }}):\\n{{ $('Get Current Menu').item.json.raw_json ? JSON.stringify($('Get Current Menu').item.json.raw_json) : 'No menu saved yet.' }}\\n\\nUser message: \\\"{{ $('Telegram Trigger').item.json.message.text }}\\\"\\n\\nBased on the message, pick one of these actions:\\n- \\\"chat\\\": Answer conversationally. Use this for viewing the menu, discussing meals, suggesting a meal for a specific day (without saving), or any general question.\\n- \\\"confirm_menu\\\": User wants to approve/confirm the current weekly menu. Generate a grocery list grouped by category.\\n- \\\"create_menu\\\": User wants to generate a brand new weekly menu.\\n\\nDietary rules to mention only when relevant: no beans/chickpeas, basic salads only, zero-waste ingredient reuse, at most 2 shopping trips per week.\\n\\nReturn ONLY valid JSON (no markdown, no extra text):\\n{\\n  \\\"action\\\": \\\"chat\\\" | \\\"confirm_menu\\\" | \\\"create_menu\\\",\\n  \\\"message\\\": \\\"your response in Portuguese\\\",\\n  \\\"grocery_list\\\": { \\\"produce\\\": [], \\\"proteins\\\": [], \\\"dairy\\\": [], \\\"pantry\\\": [] }\\n}\\n\\nInclude grocery_list only when action is confirm_menu. Omit it otherwise.\"\n    }]\n  }],\n  \"generationConfig\": { \"temperature\": 0.7, \"responseMimeType\": \"application/json\" }\n}"
+        "jsonBody": "={{ JSON.stringify($json.geminiPayload) }}"
       }
     },
     {
@@ -60,7 +70,7 @@
       "typeVersion": 2,
       "position": [600, 0],
       "parameters": {
-        "jsCode": "const raw = $input.item.json.candidates[0].content.parts[0].text;\nconst data = JSON.parse(raw);\nconst menuRow = $('Get Current Menu').item.json;\nconst menuId = menuRow?.id ?? null;\n\nlet fullMessage = data.message;\nif (data.grocery_list) {\n  fullMessage += '\\n\\n🛒 <b>Lista de Compras:</b>';\n  const cats = { produce: '🥦 Hortifruti', proteins: '🥩 Proteínas', dairy: '🥛 Laticínios', pantry: '🫙 Despensa' };\n  for (const [cat, label] of Object.entries(cats)) {\n    const items = data.grocery_list[cat] ?? [];\n    if (items.length) fullMessage += `\\n\\n<b>${label}:</b>\\n` + items.map(i => `• ${i}`).join('\\n');\n  }\n}\n\nreturn [{ json: {\n  action: data.action,\n  message: data.message,\n  fullMessage,\n  menuId,\n  rawGrocery: data.grocery_list ? JSON.stringify(data.grocery_list) : null\n} }];"
+        "jsCode": "const raw = $input.item.json.candidates[0].content.parts[0].text;\nconst data = JSON.parse(raw);\nconst menuRow = $('Get Current Menu').item.json;\nconst menuId = menuRow?.id ?? null;\n\nconst formatItem = i => {\n  if (typeof i === 'string') return i;\n  if (typeof i === 'object' && i !== null) {\n    if (i.quantity && i.item) return `${i.quantity} de ${i.item}`;\n    if (i.item) return i.item;\n    return Object.values(i).join(' ');\n  }\n  return String(i);\n};\n\nlet fullMessage = data.message;\nif (data.grocery_list) {\n  fullMessage += '\\n\\n🛒 <b>Lista de Compras:</b>';\n  const cats = { hortifruti: '🥦 Hortifruti', proteinas: '🥩 Proteínas', laticinios: '🥛 Laticínios', despensa: '🫙 Despensa' };\n  for (const [cat, label] of Object.entries(cats)) {\n    const items = data.grocery_list[cat] ?? [];\n    if (items.length) fullMessage += `\\n\\n<b>${label}:</b>\\n` + items.map(i => `• ${formatItem(i)}`).join('\\n');\n  }\n}\n\nreturn [{ json: {\n  action: data.action,\n  message: data.message,\n  fullMessage,\n  menuId,\n  rawGrocery: data.grocery_list ? JSON.stringify(data.grocery_list) : null\n} }];"
       }
     },
     {
@@ -70,7 +80,7 @@
       "typeVersion": 2,
       "position": [800, 0],
       "parameters": {
-        "jsCode": "const map = { chat: 0, confirm_menu: 1, create_menu: 2 };\nconst idx = map[$json.action] ?? 3;\nreturn [{ json: { ...$json, outputIndex: idx } }];"
+        "jsCode": "const map = { consult_menu: 0, plan_meal: 0, confirm_menu: 1, create_menu: 2 };\nconst idx = map[$json.action] ?? 3;\nreturn [{ json: { ...$json, outputIndex: idx } }];"
       }
     },
     {
@@ -116,14 +126,24 @@
       }
     },
     {
+      "id": "build-grocery-list",
+      "name": "Build Grocery List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1200, 0],
+      "parameters": {
+        "jsCode": "const menuRaw = $('Get Current Menu').item.json.raw_json;\nconst menuId = $('Parse Gemini Response').item.json.menuId;\nconst confirmMessage = $('Parse Gemini Response').item.json.message;\n\nconst proteins = ['frango','carne','patinho','alcatra','contrafile','bife','peixe','salm','atum','camar','tilapia','linguica','bacon','ovo','ovos','peito'];\nconst dairy = ['leite','queijo','iogurte','manteiga','creme de leite','requeijao','mussarela','parmesao','cottage'];\nconst hortifruti = ['tomate','alface','pepino','cenoura','cebola','alho','limao','laranja','banana','maca','batata','abobrinha','brocolis','espinafre','pimentao','beterraba','couve','aipim','mandioca','chuchu','vagem','milho','pera','uva','morango'];\n\nconst categorize = ing => {\n  const l = ing.toLowerCase();\n  if (proteins.some(p => l.includes(p))) return 'proteinas';\n  if (dairy.some(d => l.includes(d))) return 'laticinios';\n  if (hortifruti.some(h => l.includes(h))) return 'hortifruti';\n  return 'despensa';\n};\n\nconst grocery = { hortifruti: [], proteinas: [], laticinios: [], despensa: [] };\n\nif (menuRaw?.days) {\n  const seen = new Set();\n  for (const meals of Object.values(menuRaw.days)) {\n    for (const meal of Object.values(meals)) {\n      for (const ing of (meal?.ingredients ?? [])) {\n        const str = typeof ing === 'string' ? ing : Object.values(ing).join(' ');\n        const key = str.toLowerCase().replace(/[^a-z]/g,'');\n        if (!seen.has(key)) {\n          seen.add(key);\n          grocery[categorize(str)].push(str);\n        }\n      }\n    }\n  }\n}\n\nconst cats = { hortifruti: 'Hortifruti', proteinas: 'Proteinas', laticinios: 'Laticinios', despensa: 'Despensa' };\nlet fullMessage = confirmMessage + '\\n\\n<b>Lista de Compras:</b>';\nfor (const [cat, label] of Object.entries(cats)) {\n  if (grocery[cat].length) {\n    fullMessage += `\\n\\n<b>${label}:</b>\\n` + grocery[cat].map(i => `• ${i}`).join('\\n');\n  }\n}\n\nreturn [{ json: { fullMessage, menuId, rawGrocery: JSON.stringify(grocery) } }];"
+      }
+    },
+    {
       "id": "save-grocery",
       "name": "Save Grocery List",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [1200, 0],
+      "position": [1400, 0],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO shopping_lists (weekly_menu_id, raw_json, formatted_text) VALUES ({{ $('Parse Gemini Response').item.json.menuId }}, '{{ $('Parse Gemini Response').item.json.rawGrocery }}'::jsonb, '{{ $('Parse Gemini Response').item.json.fullMessage.replace(/'/g, \"''\") }}');"
+        "query": "INSERT INTO shopping_lists (weekly_menu_id, raw_json, formatted_text) VALUES ({{ $json.menuId }}, '{{ $json.rawGrocery }}'::jsonb, '{{ $json.fullMessage.replace(/'/g, \"''\") }}');"
       },
       "credentials": {
         "postgres": {
@@ -137,13 +157,13 @@
       "name": "Send Confirmed Reply",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1400, 0],
+      "position": [1600, 0],
       "parameters": {
         "method": "POST",
         "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"chat_id\": {{ $env.TELEGRAM_CHAT_ID }},\n  \"text\": {{ JSON.stringify($('Parse Gemini Response').item.json.fullMessage) }},\n  \"parse_mode\": \"HTML\"\n}"
+        "jsonBody": "={\n  \"chat_id\": {{ $env.TELEGRAM_CHAT_ID }},\n  \"text\": {{ JSON.stringify($json.fullMessage) }},\n  \"parse_mode\": \"HTML\"\n}"
       }
     },
     {
@@ -180,12 +200,13 @@
     {
       "id": "trigger-workflow-1",
       "name": "Trigger Scheduling Workflow",
-      "type": "n8n-nodes-base.executeWorkflow",
-      "typeVersion": 1,
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
       "position": [1400, 200],
       "parameters": {
-        "workflowId": { "__rl": true, "mode": "id", "value": "a0b1c2d3-e4f5-6789-abcd-ef0123456789" },
-        "waitForSubWorkflow": false
+        "method": "GET",
+        "url": "http://localhost:5678/webhook/create-menu",
+        "options": {}
       }
     },
     {
@@ -205,7 +226,8 @@
   ],
   "connections": {
     "Telegram Trigger":      { "main": [[{ "node": "Get Current Menu",          "type": "main", "index": 0 }]] },
-    "Get Current Menu":      { "main": [[{ "node": "Chat with Gemini",           "type": "main", "index": 0 }]] },
+    "Get Current Menu":      { "main": [[{ "node": "Build Gemini Payload",       "type": "main", "index": 0 }]] },
+    "Build Gemini Payload":  { "main": [[{ "node": "Chat with Gemini",           "type": "main", "index": 0 }]] },
     "Chat with Gemini":      { "main": [[{ "node": "Parse Gemini Response",      "type": "main", "index": 0 }]] },
     "Parse Gemini Response": { "main": [[{ "node": "Map Action to Index",         "type": "main", "index": 0 }]] },
     "Map Action to Index":   { "main": [[{ "node": "Route by Action",            "type": "main", "index": 0 }]] },
@@ -217,7 +239,8 @@
         [{ "node": "Send Fallback Reply",       "type": "main", "index": 0 }]
       ]
     },
-    "Confirm Menu in DB":       { "main": [[{ "node": "Save Grocery List",            "type": "main", "index": 0 }]] },
+    "Confirm Menu in DB":       { "main": [[{ "node": "Build Grocery List",           "type": "main", "index": 0 }]] },
+    "Build Grocery List":       { "main": [[{ "node": "Save Grocery List",            "type": "main", "index": 0 }]] },
     "Save Grocery List":        { "main": [[{ "node": "Send Confirmed Reply",          "type": "main", "index": 0 }]] },
     "Mark Menu as Overwritten": { "main": [[{ "node": "Notify Creating Menu",         "type": "main", "index": 0 }]] },
     "Notify Creating Menu":     { "main": [[{ "node": "Trigger Scheduling Workflow",  "type": "main", "index": 0 }]] }

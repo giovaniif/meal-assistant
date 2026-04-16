@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS meals (
     description     TEXT,
     ingredients     JSONB,
     prep_time_min   INTEGER,
-    instructions    TEXT,
+    instructions    JSONB,
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

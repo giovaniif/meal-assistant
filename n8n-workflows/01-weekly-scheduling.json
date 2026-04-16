@@ -7,11 +7,24 @@
       "name": "Every Sunday 09:00",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.1,
-      "position": [0, 0],
+      "position": [0, -80],
       "parameters": {
         "rule": {
           "interval": [{ "field": "cronExpression", "expression": "0 9 * * 0" }]
         }
+      }
+    },
+    {
+      "id": "webhook-trigger",
+      "name": "Webhook Create Menu",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 80],
+      "webhookId": "create-menu-webhook",
+      "parameters": {
+        "path": "create-menu",
+        "responseMode": "onReceived",
+        "responseData": "noData"
       }
     },
     {
@@ -32,7 +45,7 @@
       "position": [400, 0],
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT id, status FROM weekly_menus WHERE week_start = '{{ $json.weekStart }}' LIMIT 1;"
+        "query": "SELECT COALESCE(MAX(id), 0) AS id, COALESCE(MAX(status), '') AS status FROM weekly_menus WHERE week_start = '{{ $json.weekStart }}' AND status = 'confirmed';"
       },
       "credentials": {
         "postgres": {
@@ -42,21 +55,24 @@
       }
     },
     {
-      "id": "menu-exists-check",
-      "name": "Menu Already Exists?",
-      "type": "n8n-nodes-base.if",
+      "id": "set-menu-exists-flag",
+      "name": "Set Menu Exists Flag",
+      "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [600, 0],
       "parameters": {
-        "conditions": {
-          "options": { "caseSensitive": false },
-          "conditions": [
-            {
-              "leftValue": "={{ $json.id }}",
-              "operator": { "type": "number", "operation": "exists" }
-            }
-          ]
-        }
+        "jsCode": "const status = String($json.status ?? '');\nconst outputIndex = status === 'confirmed' ? 0 : 1;\nreturn [{ json: { ...$json, outputIndex } }];"
+      }
+    },
+    {
+      "id": "menu-exists-check",
+      "name": "Menu Already Exists?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [800, 0],
+      "parameters": {
+        "mode": "expression",
+        "output": "={{ $json.outputIndex }}"
       }
     },
     {
@@ -64,7 +80,7 @@
       "name": "Ask to Overwrite",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [800, -120],
+      "position": [1000, -120],
       "parameters": {
         "method": "POST",
         "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
@@ -78,13 +94,13 @@
       "name": "Generate Menu (Gemini)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [800, 120],
+      "position": [1000, 120],
       "parameters": {
         "method": "POST",
         "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.GEMINI_MODEL }}:generateContent?key={{ $env.GEMINI_API_KEY }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"contents\": [{\n    \"parts\": [{\n      \"text\": \"Act as a nutritionist assistant and restaurant chef with expertise in varied international cuisines.\\n\\nGenerate a weekly meal plan for the week starting {{ $('Compute Week Start').item.json.weekStart }} (Monday to Sunday).\\n\\nCore Rules:\\n- Zero Waste: Minimize food waste by reusing a shared base of ingredients across meals.\\n- Smart Shopping: Plan so perishables require market trips at most every 2 days.\\n- Home Office Friendly: Meals must be quick and easy to prepare.\\n- Dietary Restrictions: NO beans or chickpeas. Basic salads only.\\n- Output: Return ONLY a valid JSON object (no markdown) with this structure:\\n{\\n  \\\"week_start\\\": \\\"YYYY-MM-DD\\\",\\n  \\\"days\\\": {\\n    \\\"monday\\\": {\\n      \\\"breakfast\\\": { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"prep_time_min\\\": 0 },\\n      \\\"lunch\\\":    { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"prep_time_min\\\": 0 },\\n      \\\"snack\\\":    { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"prep_time_min\\\": 0 },\\n      \\\"dinner\\\":   { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"prep_time_min\\\": 0 }\\n    },\\n    \\\"tuesday\\\": {}, \\\"wednesday\\\": {}, \\\"thursday\\\": {},\\n    \\\"friday\\\": {},  \\\"saturday\\\": {},  \\\"sunday\\\": {}\\n  }\\n}\"\n    }]\n  }],\n  \"generationConfig\": { \"temperature\": 0.9, \"responseMimeType\": \"application/json\" }\n}"
+        "jsonBody": "={\n  \"contents\": [{\n    \"parts\": [{\n      \"text\": \"You are a nutritionist assistant and home chef. IMPORTANT: All text in the response MUST be in Brazilian Portuguese (pt-BR). Do NOT use emojis anywhere in the response.\\n\\nGenerate a weekday meal plan (Monday to Friday only, no weekends) for the week starting {{ $('Compute Week Start').item.json.weekStart }}.\\n\\nRules:\\n1. SHOPPING BLOCKS: Organize meals into 2-day blocks sharing a common ingredient base, so the user shops at most every 2 days:\\n   - Block A: Monday + Tuesday (shop on Monday)\\n   - Block B: Wednesday + Thursday (shop on Wednesday)\\n   - Block C: Friday (reuse Block B leftovers or small top-up)\\n   Proteins, vegetables and pantry items must overlap within each block to avoid waste.\\n2. COOK ONCE PER DAY: Lunch and dinner must share the same protein and base. Cook one batch at lunch and adapt it for dinner. Dinner instructions must reference what was prepared at lunch (e.g. \\\"Use o frango refogado do almoco...\\\"). Dinner prep_time_min is only the extra effort.\\n3. STOVETOP ONLY: ALL meals must be cooked on the stovetop (frigideira, panela, wok). NO oven, NO air fryer, NO grill, NO forno. Preferred methods: refogar, saltear, cozinhar, fritar na frigideira, mexer.\\n4. QUANTITIES: Every ingredient must include exact quantity (e.g. \\\"500g de frango\\\", \\\"2 ovos\\\", \\\"1 cebola media\\\"). Shopping block base_ingredients must include consolidated quantities for the whole block.\\n5. INSTRUCTIONS: Every meal must include step-by-step cooking instructions.\\n6. HOME OFFICE FRIENDLY: Max 30 min total per day for lunch + dinner combined.\\n7. DIETARY RESTRICTIONS:\\n   - NO legumes (feijao, grao-de-bico, lentilha, ervilha, fava, etc.).\\n   - Salads: at most 2-3 ingredients (e.g. alface + tomate). No complex salads.\\n   - Only common Brazilian supermarket ingredients.\\n8. Return ONLY a valid JSON object (no markdown) with this exact structure:\\n{\\n  \\\"week_start\\\": \\\"YYYY-MM-DD\\\",\\n  \\\"shopping_blocks\\\": [\\n    { \\\"block\\\": \\\"A\\\", \\\"days\\\": \\\"Segunda e Terca\\\", \\\"base_ingredients\\\": [] },\\n    { \\\"block\\\": \\\"B\\\", \\\"days\\\": \\\"Quarta e Quinta\\\", \\\"base_ingredients\\\": [] },\\n    { \\\"block\\\": \\\"C\\\", \\\"days\\\": \\\"Sexta\\\",            \\\"base_ingredients\\\": [] }\\n  ],\\n  \\\"days\\\": {\\n    \\\"monday\\\": {\\n      \\\"breakfast\\\": { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"instructions\\\": [], \\\"prep_time_min\\\": 0 },\\n      \\\"lunch\\\":    { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"instructions\\\": [], \\\"prep_time_min\\\": 0 },\\n      \\\"snack\\\":    { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"instructions\\\": [], \\\"prep_time_min\\\": 0 },\\n      \\\"dinner\\\":   { \\\"name\\\": \\\"\\\", \\\"description\\\": \\\"\\\", \\\"ingredients\\\": [], \\\"instructions\\\": [], \\\"prep_time_min\\\": 0 }\\n    },\\n    \\\"tuesday\\\": {}, \\\"wednesday\\\": {}, \\\"thursday\\\": {}, \\\"friday\\\": {}\\n  }\\n}\"\n    }]\n  }],\n  \"generationConfig\": { \"temperature\": 0.9, \"responseMimeType\": \"application/json\" }\n}"
       }
     },
     {
@@ -94,7 +110,7 @@
       "typeVersion": 2,
       "position": [1000, 120],
       "parameters": {
-        "jsCode": "const raw = $input.item.json.candidates[0].content.parts[0].text;\nconst menu = JSON.parse(raw);\nconst days = ['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];\nconst types = ['breakfast','lunch','snack','dinner'];\nconst meals = [];\nfor (const day of days) {\n  for (const type of types) {\n    const m = menu.days[day]?.[type];\n    if (m) meals.push({ day_of_week: day, meal_type: type, ...m });\n  }\n}\nreturn [{ json: { menu, meals, weekStart: menu.week_start } }];"
+        "jsCode": "const raw = $input.item.json.candidates[0].content.parts[0].text;\nconst menu = JSON.parse(raw);\nconst days = ['monday','tuesday','wednesday','thursday','friday'];\nconst types = ['breakfast','lunch','snack','dinner'];\nconst meals = [];\nfor (const day of days) {\n  for (const type of types) {\n    const m = menu.days[day]?.[type];\n    if (m) meals.push({ day_of_week: day, meal_type: type, ...m });\n  }\n}\nreturn [{ json: { menu, meals, weekStart: menu.week_start } }];"
       }
     },
     {
@@ -105,7 +121,7 @@
       "position": [1200, 120],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO weekly_menus (week_start, status, raw_json)\nVALUES ('{{ $json.weekStart }}', 'pending', '{{ JSON.stringify($json.menu) }}'::jsonb)\nRETURNING id;"
+        "query": "INSERT INTO weekly_menus (week_start, status, raw_json)\nVALUES ('{{ $json.weekStart }}', 'pending', '{{ JSON.stringify($json.menu) }}'::jsonb)\nON CONFLICT (week_start) DO UPDATE SET status = 'pending', raw_json = EXCLUDED.raw_json\nRETURNING id;"
       },
       "credentials": {
         "postgres": {
@@ -115,16 +131,24 @@
       }
     },
     {
+      "id": "build-meals-sql",
+      "name": "Build Meals SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1400, 120],
+      "parameters": {
+        "jsCode": "const meals = $('Parse Gemini Response').item.json.meals;\nconst menuId = $input.item.json.id;\nconst values = meals.map(m => {\n  const esc = s => String(s ?? '').replace(/'/g, \"''\");\n  const ingredients = esc(JSON.stringify(m.ingredients ?? []));\n  const instructions = esc(JSON.stringify(m.instructions ?? []));\n  return `(${menuId}, '${m.day_of_week}', '${m.meal_type}', '${esc(m.name)}', '${esc(m.description)}', '${ingredients}'::jsonb, '${instructions}'::jsonb, ${Number(m.prep_time_min) || 0})`;\n}).join(',\\n');\nconst sql = `DELETE FROM meals WHERE weekly_menu_id = ${menuId};\\nINSERT INTO meals (weekly_menu_id, day_of_week, meal_type, name, description, ingredients, instructions, prep_time_min) VALUES\\n${values};`;\nreturn [{ json: { sql, menuId } }];"
+      }
+    },
+    {
       "id": "save-meals-to-db",
       "name": "Save Individual Meals",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [1400, 120],
+      "position": [1600, 120],
       "parameters": {
-        "operation": "insert",
-        "table": "meals",
-        "columns": "weekly_menu_id, day_of_week, meal_type, name, description, ingredients, prep_time_min",
-        "additionalFields": {}
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}"
       },
       "credentials": {
         "postgres": {
@@ -138,9 +162,9 @@
       "name": "Format Telegram Message",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1600, 120],
+      "position": [1800, 120],
       "parameters": {
-        "jsCode": "const menu = $('Parse Gemini Response').item.json.menu;\nconst days = ['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];\nconst labels = { monday:'Segunda',tuesday:'Terça',wednesday:'Quarta',thursday:'Quinta',friday:'Sexta',saturday:'Sábado',sunday:'Domingo' };\nconst typeLabels = { breakfast:'☀️ Café',lunch:'🍽 Almoço',snack:'🍎 Lanche',dinner:'🌙 Jantar' };\n\nlet msg = `🍴 *Cardápio da Semana* (${menu.week_start})\\n`;\nfor (const day of days) {\n  msg += `\\n*${labels[day]}*\\n`;\n  for (const [type, label] of Object.entries(typeLabels)) {\n    const m = menu.days[day]?.[type];\n    if (m) msg += `  ${label}: ${m.name}\\n`;\n  }\n}\nmsg += '\\n✅ Responda *APROVADO* para confirmar ou *MUDAR \\[refeição\\]* para ajustar.';\nreturn [{ json: { message: msg } }];"
+        "jsCode": "const menu = $('Parse Gemini Response').item.json.menu;\nconst days = ['monday','tuesday','wednesday','thursday','friday'];\nconst labels = { monday:'Segunda',tuesday:'Terça',wednesday:'Quarta',thursday:'Quinta',friday:'Sexta' };\nconst typeLabels = { breakfast:'☀️ Café',lunch:'🍽 Almoço',snack:'🍎 Lanche',dinner:'🌙 Jantar' };\n\nlet msg = `🍴 *Cardápio da Semana* (${menu.week_start})\\n`;\n\nif (menu.shopping_blocks?.length) {\n  msg += '\\n🛒 *Compras:*\\n';\n  for (const b of menu.shopping_blocks) {\n    msg += `  *Bloco ${b.block}* (${b.days}): ${(b.base_ingredients || []).join(', ')}\\n`;\n  }\n}\n\nfor (const day of days) {\n  msg += `\\n*${labels[day]}*\\n`;\n  for (const [type, label] of Object.entries(typeLabels)) {\n    const m = menu.days[day]?.[type];\n    if (m) msg += `  ${label}: ${m.name} _(${m.prep_time_min}min)_\\n`;\n  }\n}\nmsg += '\\n✅ Responda *APROVADO* para confirmar ou *MUDAR \\[refeição\\]* para ajustar.';\nreturn [{ json: { message: msg } }];"
       }
     },
     {
@@ -148,7 +172,7 @@
       "name": "Send Menu via Telegram",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1800, 120],
+      "position": [2000, 120],
       "parameters": {
         "method": "POST",
         "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
@@ -159,9 +183,11 @@
     }
   ],
   "connections": {
-    "Every Sunday 09:00":  { "main": [[{ "node": "Compute Week Start",        "type": "main", "index": 0 }]] },
+    "Every Sunday 09:00":         { "main": [[{ "node": "Compute Week Start", "type": "main", "index": 0 }]] },
+    "Webhook Create Menu":        { "main": [[{ "node": "Compute Week Start", "type": "main", "index": 0 }]] },
     "Compute Week Start":  { "main": [[{ "node": "Check Existing Menu",        "type": "main", "index": 0 }]] },
-    "Check Existing Menu": { "main": [[{ "node": "Menu Already Exists?",       "type": "main", "index": 0 }]] },
+    "Check Existing Menu":   { "main": [[{ "node": "Set Menu Exists Flag",      "type": "main", "index": 0 }]] },
+    "Set Menu Exists Flag":  { "main": [[{ "node": "Menu Already Exists?",      "type": "main", "index": 0 }]] },
     "Menu Already Exists?": {
       "main": [
         [{ "node": "Ask to Overwrite",          "type": "main", "index": 0 }],
@@ -170,7 +196,8 @@
     },
     "Generate Menu (Gemini)":  { "main": [[{ "node": "Parse Gemini Response",  "type": "main", "index": 0 }]] },
     "Parse Gemini Response":   { "main": [[{ "node": "Save Menu to DB",         "type": "main", "index": 0 }]] },
-    "Save Menu to DB":         { "main": [[{ "node": "Save Individual Meals",   "type": "main", "index": 0 }]] },
+    "Save Menu to DB":         { "main": [[{ "node": "Build Meals SQL",          "type": "main", "index": 0 }]] },
+    "Build Meals SQL":         { "main": [[{ "node": "Save Individual Meals",   "type": "main", "index": 0 }]] },
     "Save Individual Meals":   { "main": [[{ "node": "Format Telegram Message", "type": "main", "index": 0 }]] },
     "Format Telegram Message": { "main": [[{ "node": "Send Menu via Telegram",  "type": "main", "index": 0 }]] }
   },
